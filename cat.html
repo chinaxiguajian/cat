@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>拯救野猫</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  html,body{
+    width:100%;height:100%;overflow:hidden;background:#0a1220;
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    user-select:none;-webkit-user-select:none;touch-action:none;
+  }
+  #cv{position:fixed;inset:0;display:block;}
+
+  /* 方向键 */
+  .dpad{
+    position:fixed;left:0;right:0;bottom:0;height:180px;
+    display:flex;align-items:flex-end;justify-content:space-between;
+    padding:0 20px 26px;gap:16px;pointer-events:none;z-index:5;
+  }
+  .dbtn{
+    pointer-events:auto;flex:1;max-width:180px;height:96px;
+    border-radius:28px;border:2px solid rgba(255,255,255,.5);
+    background:rgba(255,255,255,.18);
+    -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+    color:#fff;font-size:40px;font-weight:700;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 8px 22px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.5);
+    transition:transform .08s ease, background .08s ease;
+  }
+  .dbtn.on,.dbtn:active{
+    background:rgba(255,255,255,.48);
+    transform:scale(.94);
+  }
+
+  /* 弹层 */
+  .screen{
+    position:fixed;inset:0;z-index:10;
+    display:flex;align-items:center;justify-content:center;
+    padding:24px;
+    background:rgba(8,16,30,.58);
+    -webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px);
+  }
+  .screen.hidden{display:none;}
+  .card{
+    width:100%;max-width:340px;
+    padding:30px 26px 26px;
+    border-radius:26px;text-align:center;
+    background:rgba(255,255,255,.13);
+    border:1px solid rgba(255,255,255,.28);
+    box-shadow:0 18px 50px rgba(0,0,0,.45);
+  }
+  .card .emoji{font-size:44px;line-height:1;margin-bottom:10px;}
+  .card h1{color:#fff;font-size:30px;letter-spacing:3px;margin-bottom:12px;}
+  .card h2{color:#fff;font-size:24px;letter-spacing:2px;margin-bottom:14px;}
+  .card p{color:rgba(255,255,255,.86);font-size:15px;line-height:1.9;margin-bottom:22px;}
+  .bigscore{
+    font-size:56px;font-weight:900;color:#ffd93b;line-height:1;
+    text-shadow:0 4px 18px rgba(255,217,59,.55);margin-bottom:6px;
+  }
+  .ranktxt{color:#fff;font-size:17px;margin-bottom:22px;opacity:.92;}
+  .play{
+    width:100%;padding:16px;border:none;border-radius:18px;cursor:pointer;
+    background:linear-gradient(180deg,#ffe066,#f2a900);
+    color:#4a3000;font-size:19px;font-weight:900;letter-spacing:2px;
+    box-shadow:0 6px 0 #b87700, 0 12px 24px rgba(0,0,0,.32);
+    transition:transform .08s ease, box-shadow .08s ease;
+  }
+  .play:active{transform:translateY(4px);box-shadow:0 2px 0 #b87700,0 6px 14px rgba(0,0,0,.3);}
+</style>
+</head>
+<body>
+
+<canvas id="cv"></canvas>
+
+<div class="dpad">
+  <button class="dbtn" id="btnL">◀</button>
+  <button class="dbtn" id="btnR">▶</button>
+</div>
+
+<div class="screen" id="startScreen">
+  <div class="card">
+    <div class="emoji">🐱</div>
+    <h1>拯救野猫</h1>
+    <p>用方向键左右移动<br>躲开从楼上掉落的花盆<br>收集金币换取积分</p>
+    <button class="play" id="startBtn">开 始 游 戏</button>
+  </div>
+</div>
+
+<div class="screen hidden" id="overScreen">
+  <div class="card">
+    <h2>游 戏 结 束</h2>
+    <div class="bigscore" id="finalScore">0</div>
+    <div class="ranktxt" id="rank"></div>
+    <button class="play" id="restartBtn">再 来 一 局</button>
+  </div>
+</div>
+
+<script>
+(function(){
+'use strict';
+
+/* ==================== 基础 ==================== */
+const cv  = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+const catImg = new Image(); catImg.src = 'cat.png';
+const yImg   = new Image(); yImg.src   = 'y.png';
+
+function imgReady(img){
+  return img && img.complete && img.naturalWidth > 0;
+}
+
+function rand(a,b){ return a + Math.random()*(b-a); }
+
+/* 圆角矩形路径 */
+function rr(x,y,w,h,r){
+  r = Math.min(r, Math.abs(w)/2, Math.abs(h)/2);
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.lineTo(x+w-r,y);
+  ctx.arcTo(x+w,y,x+w,y+r,r);
+  ctx.lineTo(x+w,y+h-r);
+  ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  ctx.lineTo(x+r,y+h);
+  ctx.arcTo(x,y+h,x,y+h-r,r);
+  ctx.lineTo(x,y+r);
+  ctx.arcTo(x,y,x+r,y,r);
+  ctx.closePath();
+}
+
+/* 按比例裁剪填充绘制（保持图片比例不变形） */
+function drawCover(img, dx, dy, dw, dh){
+  const ar = img.naturalWidth / img.naturalHeight;
+  const tar = dw / dh;
+  let sw = img.naturalWidth, sh = img.naturalHeight, sx = 0, sy = 0;
+  if (ar > tar){ sw = img.naturalHeight * tar; sx = (img.naturalWidth - sw)/2; }
+  else         { sh = img.naturalWidth / tar;  sy = (img.naturalHeight - sh)/2; }
+  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+
+/* ==================== 状态 ==================== */
+const G = {
+  state:'ready',          // ready | playing | over
+  score:0,
+  lives:3,
+  t:0,                    // 全局动画时间
+  elapsed:0,              // 本局时间
+  spawnTimer:0,
+  invuln:0,
+  shake:0,
+  items:[],
+  parts:[],
+  cat:{ x:0, y:0, vx:0 },
+  keys:{ left:false, right:false }
+};
+
+const MAX_LIVES = 3;
+
+function catBaseY(){
+  const padH = Math.min(170, H*0.28);
+  return H - padH - 30;
+}
+
+/* ==================== 尺寸 / 背景缓存 ==================== */
+let clouds = [];
+let bgCache = null;
+
+function initClouds(){
+  clouds = [];
+  for (let i=0;i<6;i++){
+    clouds.push({
+      x: Math.random(),
+      y: rand(0.16, 0.52),
+      s: rand(0.65, 1.5),
+      sp: rand(0.004, 0.016)
+    });
+  }
+}
+
+function buildBackground(){
+  bgCache = document.createElement('canvas');
+  bgCache.width  = Math.round(W*DPR);
+  bgCache.height = Math.round(H*DPR);
+  const c = bgCache.getContext('2d');
+  c.setTransform(DPR,0,0,DPR,0,0);
+
+  // 天空渐变
+  const g = c.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,   '#2f6fb5');
+  g.addColorStop(0.45,'#7db8e8');
+  g.addColorStop(1,   '#dff1ff');
+  c.fillStyle = g;
+  c.fillRect(0,0,W,H);
+
+  // 远景城市
+  const SKY = [130,210,95,250,170,115,230,150,195,105,175,140];
+  let x = -40, i = 0;
+  while (x < W + 40){
+    const h = SKY[i % SKY.length];
+    const w = 64 + ((i*37) % 56);
+    c.fillStyle = 'rgba(52,98,148,0.28)';
+    c.fillRect(x, H-h, w, h);
+    c.fillStyle = 'rgba(255,255,255,0.10)';
+    for (let wy = H-h+16; wy < H-16; wy += 24){
+      for (let wx = x+10; wx < x+w-12; wx += 20){
+        c.fillRect(wx, wy, 10, 13);
+      }
+    }
+    x += w + 7;
+    i++;
+  }
+}
+
+function resize(){
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = Math.max(1, window.innerWidth);
+  H = Math.max(1, window.innerHeight);
+
+  cv.width  = Math.round(W*DPR);
+  cv.height = Math.round(H*DPR);
+  cv.style.width  = W + 'px';
+  cv.style.height = H + 'px';
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+
+  initClouds();
+  buildBackground();
+
+  G.cat.y = catBaseY();
+  if (!G.cat.x) G.cat.x = W/2;
+  G.cat.x = Math.min(Math.max(G.cat.x, 30), W-30);
+}
+
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', ()=>setTimeout(resize, 220));
+
+/* ==================== 背景绘制 ==================== */
+function drawCloud(x, y, s){
+  ctx.beginPath();
+  ctx.arc(x,          y,        26*s, 0, Math.PI*2);
+  ctx.arc(x + 28*s,   y + 7*s,  20*s, 0, Math.PI*2);
+  ctx.arc(x - 26*s,   y + 9*s,  18*s, 0, Math.PI*2);
+  ctx.arc(x + 6*s,    y - 14*s, 20*s, 0, Math.PI*2);
+  ctx.fill();
+}
+
+function drawTopFloor(){
+  const bh = Math.max(54, Math.min(92, H*0.12));
+  const g = ctx.createLinearGradient(0,0,0,bh);
+  g.addColorStop(0,'#2a3f63');
+  g.addColorStop(1,'#3e5b88');
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,W,bh);
+
+  // 窗户
+  let k = 0;
+  for (let wx = 14; wx < W-40; wx += 66, k++){
+    ctx.fillStyle = (k%3===0) ? 'rgba(255,214,120,0.92)' : 'rgba(168,208,255,0.42)';
+    rr(wx, 14, 38, bh-34, 5);
+    ctx.fill();
+  }
+  // 檐口
+  ctx.fillStyle = 'rgba(18,30,50,0.92)';
+  ctx.fillRect(0, bh-7, W, 7);
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.fillRect(0, bh-9, W, 2);
+}
+
+function drawBackground(){
+  if (bgCache) ctx.drawImage(bgCache, 0, 0, W, H);
+
+  // 飘动的云
+  ctx.fillStyle = 'rgba(255,255,255,0.72)';
+  for (const cl of clouds){
+    const px = (((cl.x + G.t*cl.sp) % 1.15) - 0.075) * W;
+    drawCloud(px, cl.y*H, cl.s);
+  }
+
+  drawTopFloor();
+}
+
+/* ==================== 猫 ==================== */
+function catBox(){
+  return { x: G.cat.x - 18, y: G.cat.y - 80, w: 36, h: 72 };
+}
+
+function drawCat(){
+  const cx = G.cat.x;
+  const by = G.cat.y;
+  const blink = G.invuln > 0 && Math.floor(G.invuln*12) % 2 === 0;
+
+  ctx.save();
+
+  // 影子
+  ctx.globalAlpha = blink ? 0.07 : 0.2;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.ellipse(cx, by+2, 26, 8, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // 移动时轻微倾斜
+  ctx.save();
+  ctx.translate(cx, by);
+  ctx.rotate(Math.max(-0.14, Math.min(0.14, G.cat.vx/2600)));
+  ctx.translate(-cx, -by);
+
+  if (blink) ctx.globalAlpha = 0.38;
+
+  const bodyBottom = by - 4;
+  const bodyTop    = bodyBottom - 46;
+
+  // 尾巴
+  const sway = Math.sin(G.t*7) * 7;
+  ctx.strokeStyle = '#e8933f';
+  ctx.lineWidth = 8;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx + 15, bodyBottom - 16);
+  ctx.quadraticCurveTo(cx + 41, bodyBottom - 22 + sway, cx + 30, bodyBottom - 54 + sway);
+  ctx.stroke();
+
+  // 身体
+  ctx.fillStyle = '#f2a352';
+  rr(cx - 21, bodyTop, 42, 46, 18);
+  ctx.fill();
+
+  // 肚皮
+  ctx.fillStyle = '#ffdcb0';
+  rr(cx - 12, bodyTop + 12, 24, 32, 12);
+  ctx.fill();
+
+  // 爪子
+  ctx.fillStyle = '#ffdcb0';
+  rr(cx - 19, bodyBottom - 11, 15, 12, 6); ctx.fill();
+  rr(cx + 4,  bodyBottom - 11, 15, 12, 6); ctx.fill();
+
+  // 头
+  const hr = 23;
+  const hy = bodyTop - 12;
+
+  if (imgReady(catImg)){
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, hy, hr, 0, Math.PI*2);
+    ctx.closePath();
+    ctx.clip();
+    drawCover(catImg, cx-hr, hy-hr, hr*2, hr*2);
+    ctx.restore();
+
+    ctx.beginPath();
+    ctx.arc(cx, hy, hr, 0, Math.PI*2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  } else {
+    // 兜底：程序绘制的猫脸
+    ctx.fillStyle = '#f2a352';
+    ctx.beginPath(); ctx.arc(cx, hy, hr, 0, Math.PI*2); ctx.fill();
+
+    // 耳朵
+    ctx.beginPath();
+    ctx.moveTo(cx - hr*0.82, hy - hr*0.55);
+    ctx.lineTo(cx - hr*0.92, hy - hr*1.35);
+    ctx.lineTo(cx - hr*0.12, hy - hr*0.95);
+    ctx.closePath(); ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(cx + hr*0.82, hy - hr*0.55);
+    ctx.lineTo(cx + hr*0.92, hy - hr*1.35);
+    ctx.lineTo(cx + hr*0.12, hy - hr*0.95);
+    ctx.closePath(); ctx.fill();
+
+    // 眼睛
+    ctx.fillStyle = '#2b2b2b';
+    ctx.beginPath(); ctx.arc(cx - 8, hy - 2, 3.6, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx + 8, hy - 2, 3.6, 0, Math.PI*2); ctx.fill();
+
+    // 鼻子
+    ctx.fillStyle = '#ff8fa3';
+    ctx.beginPath();
+    ctx.moveTo(cx, hy + 7);
+    ctx.lineTo(cx - 4, hy + 3);
+    ctx.lineTo(cx + 4, hy + 3);
+    ctx.closePath(); ctx.fill();
+  }
+
+  ctx.restore(); // 倾斜
+  ctx.restore();
+}
+
+/* ==================== 花盆 ==================== */
+function drawPot(it){
+  ctx.save();
+  ctx.translate(it.x, it.y);
+  ctx.rotate(it.rot);
+
+  // 花 —— 使用 y.png
+  if (imgReady(yImg)){
+    drawCover(yImg, -27, -38, 54, 38);
+  } else {
+    ctx.fillStyle = '#ff7aa2';
+    for (let i=-1;i<=1;i++){
+      ctx.beginPath();
+      ctx.arc(i*14, -22, 10, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#ffd93b';
+    ctx.beginPath(); ctx.arc(0,-22,6,0,Math.PI*2); ctx.fill();
+  }
+
+  // 陶盆主体
+  const g = ctx.createLinearGradient(-22, 0, 22, 0);
+  g.addColorStop(0,   '#8f4a28');
+  g.addColorStop(0.42,'#d98b52');
+  g.addColorStop(1,   '#7a3d20');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(-19, -4);
+  ctx.lineTo( 19, -4);
+  ctx.lineTo( 13, 34);
+  ctx.lineTo(-13, 34);
+  ctx.closePath();
+  ctx.fill();
+
+  // 盆沿
+  ctx.fillStyle = '#b5673a';
+  rr(-23, -12, 46, 11, 4);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.20)';
+  rr(-23, -12, 46, 4, 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/* ==================== 金币 ==================== */
+function drawCoin(it){
+  const r = 13;
+  const sx = Math.max(0.2, Math.abs(Math.cos(it.t*5)));
+
+  ctx.save();
+  ctx.translate(it.x, it.y);
+
+  // 光晕
+  ctx.globalAlpha = 0.30;
+  ctx.fillStyle = '#ffd447';
+  ctx.beginPath(); ctx.arc(0,0,r+6,0,Math.PI*2); ctx.fill();
+  ctx.globalAlpha = 1;
+
+  ctx.scale(sx, 1);
+
+  const g = ctx.createLinearGradient(-r,-r,r,r);
+  g.addColorStop(0,   '#fff8b8');
+  g.addColorStop(0.5, '#ffd93b');
+  g.addColorStop(1,   '#e0a800');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0,0,r,0,Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#b8860b';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.scale(1/sx, 1);
+
+  // ¥ 符号
+  ctx.fillStyle = '#9a6b00';
+  ctx.font = 'bold 15px -apple-system, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('¥', 0, 1);
+
+  ctx.restore();
+}
+
+/* ==================== 粒子 ==================== */
+function burst(x, y, color, n){
+  for (let i=0;i<n;i++){
+    const a = Math.random()*Math.PI*2;
+    const sp = rand(60, 260);
+    G.parts.push({
+      x, y,
+      vx: Math.cos(a)*sp,
+      vy: Math.sin(a)*sp - 80,
+      life: rand(0.35, 0.75),
+      maxLife: 0.75,
+      color,
+      size: rand(2, 5)
+    });
+  }
+}
+
+function drawParts(){
+  for (const p of G.parts){
+    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* ==================== 生成 / 碰撞 ==================== */
+function spawnItem(diff){
+  const isCoin = Math.random() < 0.42;
+  const x = rand(42, W - 42);
+
+  if (isCoin){
+    G.items.push({
+      type:'coin',
+      x, y:-40,
+      w:26, h:26,
+      vy: rand(150, 235) + diff*90,
+      rot:0, rotSpeed:0,
+      t: Math.random()*6
+    });
+  } else {
+    G.items.push({
+      type:'pot',
+      x, y:-70,
+      w:46, h:70,
+      vy: rand(205, 305) + diff*250,
+      rot: rand(-0.15, 0.15),
+      rotSpeed: rand(-1.0, 1.0),
+      t:0
+    });
+  }
+}
+
+function collide(it){
+  const cb = catBox();
+  const iw = it.type === 'coin' ? 20 : 34;
+  const ih = it.type === 'coin' ? 20 : 52;
+  const ix = it.x - iw/2;
+  const iy = it.y - ih/2;
+  return cb.x < ix + iw && cb.x + cb.w > ix &&
+         cb.y < iy + ih && cb.y + cb.h > iy;
+}
+
+/* ==================== 更新 ==================== */
+function update(dt){
+  G.t += dt;
+  if (G.shake > 0) G.shake = Math.max(0, G.shake - dt*45);
+
+  // 粒子
+  for (let i=G.parts.length-1;i>=0;i--){
+    const p = G.parts[i];
+    p.x += p.vx*dt;
+    p.y += p.vy*dt;
+    p.vy += 900*dt;
+    p.life -= dt;
+    if (p.life <= 0) G.parts.splice(i,1);
+  }
+
+  if (G.state !== 'playing') return;
+
+  G.elapsed += dt;
+  const diff = Math.min(1, G.elapsed / 70);   // 70 秒后达到最高难度
+
+  /* 猫的左右移动 */
+  const dir = (G.keys.right ? 1 : 0) - (G.keys.left ? 1 : 0);
+  const targetV = dir * 470;
+  G.cat.vx += (targetV - G.cat.vx) * Math.min(1, dt * 18);
+  G.cat.x  += G.cat.vx * dt;
+
+  const margin = 26;
+  if (G.cat.x < margin)      { G.cat.x = margin;      G.cat.vx = 0; }
+  if (G.cat.x > W - margin)  { G.cat.x = W - margin;  G.cat.vx = 0; }
+
+  if (G.invuln > 0) G.invuln -= dt;
+
+  /* 生成掉落物 */
+  G.spawnTimer -= dt;
+  if (G.spawnTimer <= 0){
+    spawnItem(diff);
+    if (diff > 0.5 && Math.random() < 0.25) spawnItem(diff);
+    const base = 0.95 - 0.5*diff;
+    G.spawnTimer = base * rand(0.75, 1.35);
+  }
+
+  /* 掉落物更新 + 碰撞 */
+  for (let i=G.items.length-1;i>=0;i--){
+    const it = G.items[i];
+    it.y   += it.vy * dt;
+    it.rot += it.rotSpeed * dt;
+    it.t   += dt;
+
+    if (it.y > H + 90){ G.items.splice(i,1); continue; }
+
+    if (collide(it)){
+      if (it.type === 'coin'){
+        G.score += 10;
+        burst(it.x, it.y, '#ffd447', 12);
+        G.items.splice(i,1);
+      } else {
+        G.items.splice(i,1);
+        if (G.invuln <= 0){
+          G.lives--;
+          G.invuln = 1.8;
+          G.shake  = 16;
+          burst(it.x, it.y, '#d98b52', 20);
+          if (G.lives <= 0){ endGame(); return; }
+        }
+      }
+    }
+  }
+}
+
+/* ==================== HUD ==================== */
+function heartPath(x, y, s){
+  ctx.beginPath();
+  ctx.moveTo(x, y + s*0.45);
+  ctx.bezierCurveTo(x + s*0.95, y - s*0.25, x + s*0.45, y - s*0.95, x, y - s*0.35);
+  ctx.bezierCurveTo(x - s*0.45, y - s*0.95, x - s*0.95, y - s*0.25, x, y + s*0.45);
+  ctx.closePath();
+}
+
+function drawHUD(){
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  // 积分
+  const txt = '积分 ' + G.score;
+  ctx.font = 'bold 22px -apple-system, system-ui, sans-serif';
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+  ctx.strokeText(txt, 18, 38);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(txt, 18, 38);
+
+  // 生命
+  for (let i=0;i<MAX_LIVES;i++){
+    const hx = W - 28 - i*32;
+    const hy = 38;
+    heartPath(hx, hy, 12);
+    if (i < G.lives){
+      ctx.fillStyle = '#ff5a7a';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+/* ==================== 渲染 ==================== */
+function render(){
+  ctx.clearRect(0,0,W,H);
+
+  ctx.save();
+  if (G.shake > 0){
+    ctx.translate((Math.random()-0.5)*G.shake, (Math.random()-0.5)*G.shake);
+  }
+
+  drawBackground();
+  drawCat();
+
+  for (const it of G.items){
+    if (it.type === 'coin') drawCoin(it);
+    else drawPot(it);
+  }
+
+  drawParts();
+  ctx.restore();
+
+  drawHUD();
+}
+
+/* ==================== 主循环 ==================== */
+let lastTs = 0;
+function loop(ts){
+  requestAnimationFrame(loop);
+  if (!lastTs) lastTs = ts;
+  let dt = (ts - lastTs) / 1000;
+  lastTs = ts;
+  if (dt > 0.05) dt = 0.05;   // 防止切后台后跳帧
+  update(dt);
+  render();
+}
+
+/* ==================== 游戏流程 ==================== */
+const startScreen = document.getElementById('startScreen');
+const overScreen  = document.getElementById('overScreen');
+const finalScoreEl = document.getElementById('finalScore');
+const rankEl = document.getElementById('rank');
+
+function rankOf(s){
+  if (s >= 900) return '🏆 猫神降临！';
+  if (s >= 600) return '👑 野猫之王';
+  if (s >= 350) return '🐾 身手不凡';
+  if (s >= 150) return '😺 灵活的小猫';
+  if (s >= 50)  return '🙂 还需多加练习';
+  return '😿 再来一次吧';
+}
+
+function reset(){
+  G.state = 'playing';
+  G.score = 0;
+  G.lives = MAX_LIVES;
+  G.elapsed = 0;
+  G.spawnTimer = 0.8;
+  G.invuln = 0;
+  G.shake = 0;
+  G.items.length = 0;
+  G.parts.length = 0;
+  G.cat.x = W/2;
+  G.cat.y = catBaseY();
+  G.cat.vx = 0;
+  G.keys.left = false;
+  G.keys.right = false;
+}
+
+function startGame(){
+  reset();
+  startScreen.classList.add('hidden');
+  overScreen.classList.add('hidden');
+}
+
+function endGame(){
+  G.state = 'over';
+  G.keys.left = false;
+  G.keys.right = false;
+  finalScoreEl.textContent = G.score;
+  rankEl.textContent = rankOf(G.score);
+  overScreen.classList.remove('hidden');
+}
+
+document.getElementById('startBtn').addEventListener('click', startGame);
+document.getElementById('restartBtn').addEventListener('click', startGame);
+
+/* ==================== 输入控制 ==================== */
+function bindHold(el, key){
+  const down = (e)=>{
+    e.preventDefault();
+    try { el.setPointerCapture(e.pointerId); } catch(_){}
+    G.keys[key] = true;
+    el.classList.add('on');
+  };
+  const up = ()=>{
+    G.keys[key] = false;
+    el.classList.remove('on');
+  };
+  el.addEventListener('pointerdown', down);
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointercancel', up);
+  el.addEventListener('pointerleave', up);
+  el.addEventListener('contextmenu', e => e.preventDefault());
+}
+
+bindHold(document.getElementById('btnL'), 'left');
+bindHold(document.getElementById('btnR'), 'right');
+
+// 键盘（方便电脑调试）
+window.addEventListener('keydown', (e)=>{
+  if (e.key === 'ArrowLeft'  || e.key === 'a' || e.key === 'A'){ G.keys.left  = true; e.preventDefault(); }
+  if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D'){ G.keys.right = true; e.preventDefault(); }
+  if (e.key === ' ' || e.key === 'Enter'){
+    e.preventDefault();
+    if (G.state !== 'playing') startGame();
+  }
+});
+window.addEventListener('keyup', (e)=>{
+  if (e.key === 'ArrowLeft'  || e.key === 'a' || e.key === 'A') G.keys.left  = false;
+  if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') G.keys.right = false;
+});
+
+/* ==================== 启动 ==================== */
+resize();
+G.cat.x = W/2;
+G.cat.y = catBaseY();
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
